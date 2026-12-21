@@ -131,23 +131,6 @@ export interface ActivateWorldInfoCondition {
 
 let activatedWorldEntries = new Map<string, WorldInfoEntry>();
 
-/**
- * Activate the specified WI entry
- * @param world lore book
- * @param uid WI name/uid
- * @param force force activation entry
- * @returns WI entry
- */
-export async function activateWorldInfo(world: string | RegExp | number, uid: string | RegExp | number, force?: boolean): Promise<WorldInfoEntry | null>;
-
-/**
- * Activate the specified WI entry
- * @param uid WI name/uid
- * @param force force activation entry
- * @returns WI entry
- */
-export async function activateWorldInfo(uid: string | RegExp | number, force?: boolean): Promise<WorldInfoEntry | null>;
-
 // 仅在批处理期间（如 CHAT_CHANGED 批量渲染楼层）复用已解析的世界书条目，防止单次切换重复 load + clone + parse
 let wiBatchDepth = 0;
 let wiEntriesBatchCache = new Map<string, WorldInfoEntry[]>();
@@ -189,6 +172,23 @@ export function entryMatchesWI(entry: WorldInfoEntry, decorator?: string | null,
     }
     return false;
 }
+
+/**
+ * Activate the specified WI entry
+ * @param world lore book
+ * @param uid WI name/uid
+ * @param force force activation entry
+ * @returns WI entry
+ */
+export async function activateWorldInfo(world: string | RegExp | number, uid: string | RegExp | number, force?: boolean): Promise<WorldInfoEntry | null>;
+
+/**
+ * Activate the specified WI entry
+ * @param uid WI name/uid
+ * @param force force activation entry
+ * @returns WI entry
+ */
+export async function activateWorldInfo(uid: string | RegExp | number, force?: boolean): Promise<WorldInfoEntry | null>;
 
 export async function activateWorldInfo(world: string | RegExp | number, uid?: string | RegExp | number | boolean, force?: boolean): Promise<WorldInfoEntry | null> {
     invalidateWorldInfoBatch();
