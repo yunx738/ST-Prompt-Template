@@ -196,6 +196,10 @@ export function deactivateRegex(selector: RegexSelector = {}, count : number = 1
  * @param flags processing environment
  * @returns Processed content
  */
+export function hasActiveMessageRegex(): boolean {
+    return REGEX.messageRegex.size > 0;
+}
+
 export function applyRegex(
     env: Record<string, unknown>,
     content : string,
@@ -211,7 +215,7 @@ export function applyRegex(
         if(generate) // @ts-expect-error: string.replace replaceValue is allow to pass a function
             content = content.replace(generate.search, generate.replace);
     } else {
-        if(options.message) {
+        if(options.message && REGEX.messageRegex.size > 0) {
             for(const regex of Array.from(REGEX.messageRegex.values()).sort((a, b) => a.order - b.order)) {
                 // Allowed by default
                 if(options.assistant && regex.assistant === false)
@@ -244,7 +248,7 @@ export function applyRegex(
                 content = content.replace(regex.search, typeof regex.replace === 'function' ? regex.replace.bind(env) : regex.replace);
             }
         }
-        if(options.generate) {
+        if(options.generate && REGEX.generateRegex.size > 0) {
             for(const regex of Array.from(REGEX.generateRegex.values()).sort((a, b) => a.order - b.order)) {
                 // Allowed by default
                 if(options.role === 'user' && regex.user === false)

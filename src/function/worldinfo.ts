@@ -148,7 +148,50 @@ export async function activateWorldInfo(world: string | RegExp | number, uid: st
  */
 export async function activateWorldInfo(uid: string | RegExp | number, force?: boolean): Promise<WorldInfoEntry | null>;
 
+// 仅在批处理期间（如 CHAT_CHANGED 批量渲染楼层）复用已解析的世界书条目，防止单次切换重复 load + clone + parse
+let wiBatchDepth = 0;
+let wiEntriesBatchCache = new Map<string, WorldInfoEntry[]>();
+let wiEnabledBatchCache = new Map<string, WorldInfoEntry[]>();
+
+export function beginWorldInfoBatch() {
+    wiBatchDepth++;
+}
+
+export function endWorldInfoBatch() {
+    if (wiBatchDepth > 0) wiBatchDepth--;
+    if (wiBatchDepth === 0) {
+        wiEntriesBatchCache.clear();
+        wiEnabledBatchCache.clear();
+    }
+}
+
+export function invalidateWorldInfoBatch() {
+    wiEntriesBatchCache.clear();
+    wiEnabledBatchCache.clear();
+}
+
+export function entryMatchesWI(entry: WorldInfoEntry, decorator?: string | null, commentPrefix?: string | null): boolean {
+    if (decorator) {
+        if (!Array.isArray(entry.decorators)) {
+            const hdl = new WorldInfoDecorators(entry);
+            if (hdl.has(decorator)) return hdl.isEnabled;
+        } else if (entry.decorators.length > 0 && !decorator.includes(' ')) {
+            for (let i = 0; i < entry.decorators.length; i++) {
+                const d = entry.decorators[i];
+                if (d === decorator || (d.length > decorator.length && d.startsWith(decorator) && d.charCodeAt(decorator.length) === 32)) {
+                    return new WorldInfoDecorators(entry).isEnabled;
+                }
+            }
+        }
+    }
+    if (commentPrefix && entry.comment.startsWith(commentPrefix)) {
+        return new WorldInfoDecorators(entry).isEnabled;
+    }
+    return false;
+}
+
 export async function activateWorldInfo(world: string | RegExp | number, uid?: string | RegExp | number | boolean, force?: boolean): Promise<WorldInfoEntry | null> {
+    invalidateWorldInfoBatch();
     // @ts-expect-error: overload
     const entry = await getWorldInfoEntry(world, typeof uid === 'boolean' ? undefined : uid);
     if (entry) {
@@ -199,6 +242,7 @@ export async function applyActivateWorldInfo() {
 
 export function deactivateActivateWorldInfo() {
     activatedWorldEntries.clear();
+    invalidateWorldInfoBatch();
 }
 
 export function getActivatedWIEntries(): WorldInfoEntry[] {
@@ -213,6 +257,9 @@ export function getActivatedWIEntries(): WorldInfoEntry[] {
 export async function getWorldInfoEntries(name?: string): Promise<WorldInfoEntry[]> {
     // @ts-expect-error
     const lore = (name || characters[this_chid]?.data?.extensions?.world || power_user.persona_description_lorebook || chat_metadata[METADATA_KEY] || '') as string;
+    if (wiBatchDepth > 0 && wiEntriesBatchCache.has(lore)) {
+        return wiEntriesBatchCache.get(lore)!;
+    }
     const lorebook = await loadWorldInfo(lore) as LoreBook;
     if (!lorebook) {
         console.log(`[Prompt Template] lorebook not found: ${lore} (${name})`);
@@ -230,7 +277,11 @@ export async function getWorldInfoEntries(name?: string): Promise<WorldInfoEntry
         return clone;
     });
 
-    return entries.sort(getWorldInfoSorter(entries));
+    const sorted = entries.sort(getWorldInfoSorter(entries));
+    if (wiBatchDepth > 0) {
+        wiEntriesBatchCache.set(lore, sorted);
+    }
+    return sorted;
 }
 
 /**
@@ -681,8 +732,12 @@ export async function getEnabledWorldInfoEntries(
     onlyExisting: boolean = true
 ): Promise<WorldInfoEntry[]> {
 
-    let results: WorldInfoEntry[] = [];
     const lorebooks = getEnabledLoreBooks(chara, global, persona, charaExtra, chat, onlyExisting);
+    const cacheKey = wiBatchDepth > 0 ? lorebooks.join('\0') : '';
+    if (wiBatchDepth > 0 && wiEnabledBatchCache.has(cacheKey)) {
+        return wiEnabledBatchCache.get(cacheKey)!;
+    }
+    let results: WorldInfoEntry[] = [];
     for (const book of lorebooks) {
         const worldInfo = await getWorldInfoEntries(book);
         if (worldInfo?.length > 0) {
@@ -690,7 +745,11 @@ export async function getEnabledWorldInfoEntries(
         }
     }
 
-    return results.sort(getWorldInfoSorter(results));
+    const sorted = results.sort(getWorldInfoSorter(results));
+    if (wiBatchDepth > 0) {
+        wiEnabledBatchCache.set(cacheKey, sorted);
+    }
+    return sorted;
 }
 
 // Sorting offset table
@@ -751,7 +810,7 @@ export class WorldInfoDecorators {
     constructor(entry: WorldInfoEntry, override: boolean = false) {
         this.entry = entry;
         if (entry.decorators?.length) {
-            this.decorators = structuredClone(entry.decorators);
+            this.decorators = entry.decorators.slice();
             this.cleanContent = entry.content;
         } else {
             const [decorators, cleanContent] = parseDecorators(entry.content);

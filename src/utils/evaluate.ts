@@ -1,6 +1,6 @@
 import { EvalTemplateOptions, getSyntaxErrorInfo, evalTemplate } from '../function/ejs';
 import { settings } from '../modules/ui';
-import { selectActivatedEntries, getEnabledWorldInfoEntries, WorldInfoEntry, WorldInfoDecorators } from '../function/worldinfo';
+import { selectActivatedEntries, getEnabledWorldInfoEntries, WorldInfoEntry, WorldInfoDecorators, entryMatchesWI } from '../function/worldinfo';
 import { chat, messageFormatting, substituteParams } from '../../../../../../script.js';
 import { applyRegex } from '../function/regex';
 import { copyText } from '../../../../../utils.js';
@@ -89,11 +89,12 @@ export async function evaluateWIEntities(
     env: Record<string, unknown>,
     options: EvalTemplateOptions & EvaluateWorldEntitiesOptions = {}) {
     const allEntries = options.entries ?? await getEnabledWorldInfoEntries();
+    const candidates = allEntries.filter(x => entryMatchesWI(x, options.decorator, options.comment));
+    if (candidates.length === 0) {
+        return '';
+    }
     const worldInfoData = selectActivatedEntries(
-        allEntries.filter(x => {
-            const hdl = new WorldInfoDecorators(x);
-            return hdl.isEnabled && (hdl.has(options.decorator) || x.comment.startsWith(options.comment ?? x.comment + ' '))
-        }),
+        candidates,
         options.content ?? '',
         { vectorized: false }
     );

@@ -3,10 +3,10 @@ import { eventSource, event_types, chat, messageFormatting, GenerateOptions, upd
 import { prepareContext } from '../function/ejs';
 import { STATE, checkAndSave, clonePreviousMessage } from '../function/variables';
 import { extension_settings } from '../../../../../extensions.js';
-import { getEnabledWorldInfoEntries, deactivateActivateWorldInfo, LoreBook, getEnabledLoreBooks, getActivatedWIEntries, WorldInfoDecorators, getWorldInfoEntries, WorldInfoEntry, activateWorldInfo } from '../function/worldinfo';
+import { getEnabledWorldInfoEntries, deactivateActivateWorldInfo, LoreBook, getEnabledLoreBooks, getActivatedWIEntries, WorldInfoDecorators, getWorldInfoEntries, WorldInfoEntry, activateWorldInfo, beginWorldInfoBatch, endWorldInfoBatch, invalidateWorldInfoBatch, entryMatchesWI } from '../function/worldinfo';
 import { getCharacterDefine } from '../function/characters';
 import { settings } from './ui';
-import { activateRegex, deactivateRegex, applyRegex } from '../function/regex';
+import { activateRegex, deactivateRegex, applyRegex, hasActiveMessageRegex } from '../function/regex';
 import { deactivatePromptInjection, setForceOutlet, applyOutletPromptsInjected } from '../function/inject';
 import { updateTokens, escapePreContent, escapeReasoningBlocks, unescapeHtmlEntities } from '../utils/prompts';
 import { evalTemplateHandler, evaluateWIEntities, evalTemplateWI } from '../utils/evaluate';
@@ -224,6 +224,14 @@ async function processGenerateAfter(chat: Chat[], type: string = generateType): 
     const start = Date.now();
     console.log(`[Prompt Template] start generate after ${chat.length} messages`);
     const worldEntries = await getEnabledWorldInfoEntries();
+    // 预筛含 [GENERATE: / @@generate_ 的条目，避免在消息循环内重复遍历全部世界书条目
+    const generateEntries = settings.generate_loader_enabled === false
+        ? []
+        : worldEntries.filter(x =>
+            !Array.isArray(x.decorators)
+            || x.comment.startsWith('[GENERATE:')
+            || x.decorators.some(d => d.startsWith('@@generate_before') || d.startsWith('@@generate_after'))
+        );
 
     // Skip existing variables when generating in-place
     const env = await prepareContext(-1 - Number(STATE.isInPlace), {
@@ -254,7 +262,7 @@ async function processGenerateAfter(chat: Chat[], type: string = generateType): 
                 : await evaluateWIEntities(env, {
                     comment: `[GENERATE:${idx}:BEFORE]`,
                     decorator: `@@generate_before ${idx}`,
-                    entries: worldEntries,
+                    entries: generateEntries,
                     buffer: collectPrompts,
                 });
 
@@ -281,7 +289,7 @@ async function processGenerateAfter(chat: Chat[], type: string = generateType): 
                         comment: `[GENERATE:${idx}:AFTER]`,
                         decorator: `@@generate_after ${idx}`,
                         content: prompt,
-                        entries: worldEntries,
+                        entries: generateEntries,
                         buffer: collectPrompts + beforeMessage + prompt,
                     });
 
@@ -315,7 +323,7 @@ async function processGenerateAfter(chat: Chat[], type: string = generateType): 
                                 comment: `[GENERATE:${idx}:AFTER]`,
                                 decorator: `@@generate_after ${idx}`,
                                 content: prompt,
-                                entries: worldEntries,
+                                entries: generateEntries,
                                 buffer: collectPrompts + beforeMessage + prompt,
                                 sandbox,
                             });
@@ -449,6 +457,28 @@ async function handleMessageRender(message_id: string, type?: string, isDryRun?:
     if (isDryRun && !message?.is_ejs_processed?.[message.swipe_id || 0])
         STATE.isDryRun = isDryRun = false;
 
+    const worldEntries = await getEnabledWorldInfoEntries();
+    let rawContent = container.html() as string;
+    const hasRenderBefore = settings.render_loader_enabled !== false
+        && worldEntries.some(x => entryMatchesWI(x, '@@render_before', '[RENDER:BEFORE]'));
+    const hasRenderAfter = settings.render_loader_enabled !== false
+        && worldEntries.some(x => entryMatchesWI(x, '@@render_after', '[RENDER:AFTER]'));
+    const hasMsgRegex = hasActiveMessageRegex();
+    const rawHasEjs = !isDryRun && Boolean(settings.raw_message_evaluation_enabled) && message.mes.includes('<%');
+    const htmlHasEjs = rawContent.includes('&lt;%') || rawContent.includes('<%');
+
+    // 无渲染加载器、无活跃消息正则、且消息不含模板标记时跳过 prepareContext 深拷贝与 EJS 编译管线
+    if (!hasRenderBefore && !hasRenderAfter && !hasMsgRegex && !rawHasEjs && !htmlHasEjs) {
+        if (!message.is_ejs_processed)
+            message.is_ejs_processed = [];
+        message.is_ejs_processed[message.swipe_id || 0] = true;
+        if (!isDryRun) {
+            await checkAndSave();
+            updateTokens(container.text(), 'receive');
+        }
+        return;
+    }
+
     const env = await prepareContext(message_idx, {
         runType: 'render',
         message_id: message_idx,
@@ -467,14 +497,13 @@ async function handleMessageRender(message_id: string, type?: string, isDryRun?:
         return messageFormatting(markup, message.name ?? '', !!message.is_system, !!message.is_user, message_idx);
     }
 
-    const worldEntries = await getEnabledWorldInfoEntries();
     const sandbox = settings.sandbox ? new FunctionSandbox() : null;
     let newContent: string | null = null;
     let content: string | null = null;
 
     try {
         // [RENDER:BEFORE] or @@render_before
-        const before = settings.render_loader_enabled === false
+        const before = !hasRenderBefore
             ? ''
             : await evaluateWIEntities(env, {
                 escaper,
@@ -485,7 +514,7 @@ async function handleMessageRender(message_id: string, type?: string, isDryRun?:
                 sandbox
             });
 
-        if (!isDryRun && settings.raw_message_evaluation_enabled) {
+        if (rawHasEjs || (!isDryRun && settings.raw_message_evaluation_enabled && hasMsgRegex)) {
             env.runType = 'render_permanent';
             // Execute and overwrite the original message, avoiding secondary execution.
             const newContent = await evalTemplateHandler(
@@ -516,14 +545,13 @@ async function handleMessageRender(message_id: string, type?: string, isDryRun?:
                 }
             );
             env.runType = 'render';
-            if (newContent != null) {
+            if (newContent != null && newContent !== message.mes) {
                 // Permanent modification
                 message.mes = newContent;
                 updateMessageBlock(message_idx, message, { rerenderMessage: true });
+                rawContent = container.html() as string;
             }
         }
-
-        const rawContent = container.html() as string;
 
         const opts = {
             escaper,
@@ -564,7 +592,7 @@ async function handleMessageRender(message_id: string, type?: string, isDryRun?:
         );
 
         // [RENDER:AFTER] or @@render_after
-        const after = settings.render_loader_enabled === false
+        const after = !hasRenderAfter
             ? ''
             : await evaluateWIEntities(env, {
                 escaper,
@@ -739,17 +767,23 @@ export async function handlePreloadWorldInfo(chat_filename?: string, force: bool
     // avoid multiple updates
     if (chat.length > 1) {
         console.log('[Prompt Template] *** UPDATE ALL MESSAGES ***');
-        for (const mes of $('div.mes[mesid]')) {
-            const message_id = $(mes).attr('mesid');
-            if (message_id) {
-                // Refresh the rendering of all floors.
-                await handleMessageRender(message_id, 'preload', true);
+        beginWorldInfoBatch();
+        try {
+            for (const mes of $('div.mes[mesid]')) {
+                const message_id = $(mes).attr('mesid');
+                if (message_id) {
+                    // Refresh the rendering of all floors.
+                    await handleMessageRender(message_id, 'preload', true);
+                }
             }
+        } finally {
+            endWorldInfoBatch();
         }
     }
 }
 
 async function handleRefreshWorldInfo(world: string, _data: LoreBook) {
+    invalidateWorldInfoBatch();
     if (settings.enabled === false)
         return;
     if (settings.preload_worldinfo_enabled === false)
